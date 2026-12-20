@@ -4,6 +4,7 @@ import { cluster, discoverKubeconfigs, kubeLogin, levelLabel, loginKube, loginKu
 import { APPROVE_MINUTES, AUDIT_DIR, PANE, PANE_COLUMNS, REACH_CHECK_MS, TODO_TOOL, newId } from './config.js'
 import { registerGuard } from './guard.js'
 import { guardOff, offWord, proxySet, setGuardOff } from './guardoff.js'
+import { awsPaused, loadPause, paused, reachPaused, setPaused } from './pause.js'
 import { registerPanel } from './panel.js'
 import { apiDown, checkReach } from './reach.js'
 import { wanted } from './shared.js'
@@ -19,7 +20,7 @@ export function register(on) {
     })
     await $.command.register({
       name: 'deck',
-      description: 'Open the kube-deck panel (cluster, guard, todos); "/deck close" closes it',
+      description: 'Open the kube-deck panel (cluster, guard, todos); "/deck close" closes it; "/deck pause|resume aws|cluster" stops or restarts that card\'s background checks',
       immediate: true,
     })
     await $.command.register({
@@ -79,7 +80,8 @@ export function register(on) {
       isDeferred: false,
     })
     await loadTodos($)
-    await refreshCluster($)
+    await loadPause($)
+    await refreshCluster($) // once, so a paused cluster card still knows its name
     await resolveAws($)
     await discoverKubeconfigs($)
     // Count down approve-all and switch it off when time is up. Runs once a second but only
@@ -111,10 +113,13 @@ export function register(on) {
     })
     // The AWS login check runs in the background so it never delays a prompt: once soon after
     // start, then whenever the last check is older than AWS_CHECK_MS.
-    $.clock.after(1000, () => checkAws($, false).catch(() => {}))
-    $.clock.after(1000, () => checkReach($).catch(() => {}))
-    $.clock.every(REACH_CHECK_MS, () => checkReach($).catch(() => {}))
-    $.clock.every(30000, () => checkAws($, false).catch(() => {}))
+    // A paused card's checks stand still (see pause.js; reach keeps going while the guard is off).
+    const awsTick = () => (awsPaused() ? undefined : checkAws($, false).catch(() => {}))
+    const reachTick = () => (reachPaused() ? undefined : checkReach($).catch(() => {}))
+    $.clock.after(1000, awsTick)
+    $.clock.after(1000, reachTick)
+    $.clock.every(REACH_CHECK_MS, reachTick)
+    $.clock.every(30000, awsTick)
     // Open the panel unfocused. In a narrow terminal it waits (isPlaced false); /deck opens it.
     try {
       await $.ui.open({ id: PANE, title: 'kube-deck', columns: PANE_COLUMNS })
@@ -127,7 +132,8 @@ export function register(on) {
   on('prompt.submit', async ($, e, next) => {
     try {
       await loadTodos($)
-      await refreshCluster($)
+      await loadPause($)
+      if (!paused.cluster) await refreshCluster($)
       await resolveAws($)
       await discoverKubeconfigs($)
     } catch {}
@@ -208,12 +214,24 @@ export function register(on) {
   })
 
   on('command.run', { command: 'deck' }, async ($, e) => {
-    if (String(e.args ?? '').trim() === 'close') {
+    const args = String(e.args ?? '').trim()
+    if (args === 'close') {
       await $.ui.close({ id: PANE })
       return {}
     }
-    await refreshCluster($)
+    if (args) {
+      const [verb, which, extra] = args.split(/\s+/)
+      if ((verb !== 'pause' && verb !== 'resume') || (which !== 'aws' && which !== 'cluster') || extra) {
+        return { text: 'usage: /deck, /deck close, /deck pause aws|cluster, /deck resume aws|cluster' }
+      }
+      await loadTodos($) // the pause state is per project, so find the project first
+      await loadPause($)
+      await setPaused($, which, verb === 'pause')
+      return { text: which + ' card ' + (paused[which] ? 'paused: no background checks (the guard is unaffected)' : 'resumed and refreshed') }
+    }
     await loadTodos($)
+    await loadPause($)
+    if (!paused.cluster) await refreshCluster($)
     await $.ui.open({ id: PANE, title: 'kube-deck', columns: PANE_COLUMNS, focus: true, closeOnEscape: true })
     return {}
   })

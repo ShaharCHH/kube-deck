@@ -12,7 +12,7 @@ kube-deck is a [Claude Code](https://claude.com/claude-code) mod (works in the t
 ```
 ┌─ ◆ kube-deck ─────────────────────────────────────┐
 │ ╭────────────────────────────────────────────────╮│
-│ │ my-sandbox-cluster                   non-prod  ││
+│ │ my-sandbox-cluster       non-prod  ● live  ⏸  ││
 │ │ project   payments                             ││
 │ │ kubeconfig: my-sandbox-cluster.kubeconfig ▾    ││
 │ │ add file: ~/Downloads/my.kubeconfig            ││
@@ -20,7 +20,7 @@ kube-deck is a [Claude Code](https://claude.com/claude-code) mod (works in the t
 │ │ api: api.other.example.com:6443  [▶ Log in]    ││
 │ ╰────────────────────────────────────────────────╯│
 │ ╭────────────────────────────────────────────────╮│
-│ │ AWS                                signed in   ││
+│ │ AWS                    signed in   ● live  ⏸  ││
 │ │ profile  Workload-Admin    region  eu-west-1   ││
 │ │ profile: Workload-Admin ▾                      ││
 │ │ sso: mycompany.awsapps.com/start  [▶ Add]      ││
@@ -89,6 +89,7 @@ Mods are not sandboxed. Read the code before you install it, and run `claude plu
 | Command | What it does |
 | --- | --- |
 | `/deck` | Open the panel (`/deck close` closes it). |
+| `/deck pause aws` / `cluster`, `/deck resume aws` / `cluster` | Pause or resume that card's background checks (see [Pausing a card](#pausing-a-card)). |
 | `/ctx` | Re-read the kubeconfig and print cluster, project, guard and AWS state. |
 | `/approve-all` | Toggle approve-all; it switches itself off after 15 minutes. |
 | `/guard off` / `/guard on` | Turn the guard off or on for this session. On prod or an unlisted cluster, type the name: `/guard off <cluster name>` (`/guard off off` when the cluster is unknown). |
@@ -126,6 +127,18 @@ Every card's title is a button: press it (`▼` open, `▶` folded) to fold the 
   4. Picking one appends a `[profile <account>-<role>]` block (region = the SSO region; edit the file for another) and switches to it. Account ids go into the config file, where AWS keeps them, but are never drawn in the panel.
   
   To list accounts it reads the short-lived token from `~/.aws/sso/cache` and passes it on the command line to `aws sso list-accounts` and `list-account-roles` for a few seconds, where other processes of yours could see it.
+
+### Pausing a card
+
+The Cluster and AWS cards each have a `⏸` button in the header (next to a green `● live`). Pressing it, or running `/deck pause aws` / `/deck pause cluster`, pauses that card; `▶` or `/deck resume aws` / `/deck resume cluster` brings it back. Pausing is about the panel's background work, not safety.
+
+- **A paused card** shrinks to one line: muted, its name (the cluster name, or `AWS · <profile>`), a `⏸ paused` chip and the `▶` button. Its dropdowns, logins and inputs are hidden.
+- **AWS paused:** no `aws sts get-caller-identity` checks (neither the first one at start nor the 30 s timer). `~/.aws/config` is still read (no network), and the profile you picked still reaches Claude's shell.
+- **Cluster paused:** no `api` reach polling, and no `oc config view` on each prompt or when `/deck` opens (it still runs once at session start, so the card knows its name).
+- **Always running:** the guard. A cluster command is still judged on the kubeconfig as it is right then, with a fresh connect to the API, paused or not.
+- **Reach while the guard is off:** polling keeps going even for a paused cluster card, because a switched-off guard turns itself back on when the API goes from unreachable to reachable. Pausing never leaves the guard off longer. Once the guard is back on, the paused card stops polling again.
+- **Resuming** refreshes straight away (AWS: one login check; cluster: re-read the kubeconfig, then a reach check), so nothing shows a stale `signed in` or `reachable`.
+- **Saved per project folder** (in the plugin's store, key `pause:<project root>`) and reloaded at session start and on each prompt. A project you have not paused starts with both running.
 
 ### How switching reaches Claude
 

@@ -303,3 +303,11 @@ test('guard off with an unreadable cluster needs the word off', async ($, on) =>
   expect(seen.asks.length).toBe(1)
   expect(seen.audit.at(-1).outcome).toBe('guard-off')
 })
+
+test('a paused cluster card does not loosen the guard: a mutating command on prod still asks', async ($, on) => {
+  const { seen } = world(on, { kubeconfig: '/k/prod-east.kubeconfig', answer: 'Refuse' })
+  await $.command.run({ command: 'deck', args: 'pause cluster' })
+  const r: any = await $.tool.call({ tool: 'Bash', command: 'oc delete pod x' } as any)
+  expect(seen.asks.length).toBe(1)
+  expect(r.deny).toBeDefined()
+})

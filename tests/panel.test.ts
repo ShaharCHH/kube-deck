@@ -1115,3 +1115,173 @@ test('Guard card: a skipped command shows "last: skipped, <name> unreachable"', 
   expect(JSON.stringify(await ui.find({ type: 'Text', text: /last: skipped/ }))).toContain('last: skipped, prod-eu unreachable')
   await ui.unmount()
 })
+
+// ---- pausing the AWS and cluster cards
+// Counts what the panel runs in the background: `aws sts`, `nc` (reach) and `oc config view`.
+function pauseWorld(on: any, kubeconfig: string) {
+  const state = { listening: true, root: '/work/a', opens: 0, env: { KUBECONFIG: kubeconfig, HOME: '/home/t', AWS_PROFILE: 'dev' } as Record<string, string> }
+  const calls = { aws: 0, nc: 0, oc: 0 }
+  const db: Record<string, any> = {}
+  const clock = mock.clock(on, { now: 1_000_000 })
+  on('store.get', (_$: any, e: any) => ({ value: db[e.key] }))
+  on('store.set', (_$: any, e: any) => {
+    db[e.key] = e.value
+    return { value: undefined }
+  })
+  on('env.get', (_$: any, e: any) => ({ value: state.env[e.name] }))
+  on('env.set', (_$: any, e: any) => {
+    state.env[e.name] = e.value
+    return { value: {} }
+  })
+  on('session.root', () => ({ value: state.root }))
+  on('fs.list', () => ({ value: [] }))
+  on('fs.read', (_$: any, e: any) => ({ value: String(e.path).endsWith('/.aws/config') ? '[profile dev]\nregion = eu-west-1\n' : '' }))
+  on('process.run', (_$: any, e: any) => {
+    if (e.argv[0] === 'oc') {
+      calls.oc++
+      return { value: { exitCode: 0, stdout: KUBECONFIG_JSON, stderr: '' } }
+    }
+    if (e.argv[0] === 'nc') {
+      calls.nc++
+      return { value: { exitCode: state.listening ? 0 : 1, stdout: '', stderr: '' } }
+    }
+    if (e.argv[0] === 'aws') {
+      calls.aws++
+      return { value: { exitCode: 0, stdout: JSON.stringify({ Arn: 'arn:aws:sts::1:assumed-role/Dev/me' }), stderr: '' } }
+    }
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
+  on('session.start', (_$: any, e: any) => ({ cwd: e.cwd }))
+  on('command.register', () => ({ value: undefined }))
+  on('tool.register', () => ({ value: undefined }))
+  on('ui.open', () => {
+    state.opens++
+    return { value: { isPlaced: true } }
+  })
+  return { clock, state, calls, db }
+}
+const start = ($: any) => $.session.start({ cwd: '/work/a', surface: 'terminal', isInteractive: true })
+
+test('pause AWS: no `aws sts` on the interval; resuming checks at once', async ($, on) => {
+  const { clock, calls } = pauseWorld(on, '/k/sandbox.kubeconfig')
+  await start($)
+  const ui = await mount($, 'terminal')
+  await clock.advance(31000)
+  expect(calls.aws).toBeGreaterThan(0) // running: the background check happens
+
+  await ui.press({ key: 'pause-aws' })
+  calls.aws = 0
+  await clock.advance(95000)
+  expect(calls.aws).toBe(0)
+
+  await ui.press({ key: 'pause-aws' }) // resume
+  expect(calls.aws).toBe(1)
+  expect(await ui.find({ type: 'Text', text: /signed in/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('pause cluster: no reach polling; resuming re-reads the kubeconfig and checks reach', async ($, on) => {
+  const { clock, calls } = pauseWorld(on, '/k/sandbox.kubeconfig')
+  await start($)
+  const ui = await mount($, 'terminal')
+  await clock.advance(11000)
+  expect(calls.nc).toBeGreaterThan(0)
+
+  await ui.press({ key: 'pause-cluster' })
+  calls.nc = 0
+  calls.oc = 0
+  await clock.advance(60000)
+  expect(calls.nc).toBe(0)
+  expect(calls.oc).toBe(0)
+
+  await ui.press({ key: 'pause-cluster' })
+  expect(calls.oc).toBe(1)
+  expect(calls.nc).toBeGreaterThan(0)
+  await ui.unmount()
+})
+
+test('pause cluster while the guard is off: reach polling goes on, and DOWN -> UP still switches the guard back on', async ($, on) => {
+  const { clock, state, calls } = pauseWorld(on, '/k/sandbox.kubeconfig')
+  await start($)
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'guard-off' })
+  await ui.press({ key: 'pause-cluster' })
+  expect(await ui.find({ type: 'Text', text: /guard OFF/ })).toBeDefined()
+
+  calls.nc = 0
+  await clock.advance(11000)
+  expect(calls.nc).toBeGreaterThan(0) // polling continues although the card is paused
+
+  state.listening = false
+  await clock.advance(11000)
+  state.listening = true
+  toasts.length = 0
+  await clock.advance(11000)
+  expect(toasts.join('|')).toContain('guard back on: cluster reachable again')
+  expect(await ui.find({ type: 'Text', text: /guard OFF/ })).toBeUndefined()
+
+  // guard is on again: the paused card stops polling
+  calls.nc = 0
+  await clock.advance(30000)
+  expect(calls.nc).toBe(0)
+  await ui.unmount()
+})
+
+test('pause state is kept per project folder, in the store', async ($, on) => {
+  const { state, db } = pauseWorld(on, '/k/sandbox.kubeconfig')
+  await start($)
+  await $.command.run({ command: 'deck', args: 'pause aws' })
+  expect(db['pause:/work/a']).toEqual({ aws: true, cluster: false })
+
+  // another project starts with both running
+  state.root = '/work/b'
+  await $.session.start({ cwd: '/work/b', surface: 'terminal', isInteractive: true })
+  const ui = await mount($, 'terminal')
+  expect(JSON.stringify(await ui.find({ key: 'pause-aws' }))).toContain('⏸')
+  expect(db['pause:/work/b']).toBeFalsy()
+
+  // back in the first one it is still paused
+  state.root = '/work/a'
+  await $.session.start({ cwd: '/work/a', surface: 'terminal', isInteractive: true })
+  expect(JSON.stringify(await ui.find({ key: 'pause-aws' }))).toContain('▶')
+  await ui.unmount()
+})
+
+test('a paused card is one header line with a "paused" chip; a running card says live', async ($, on) => {
+  pauseWorld(on, '/k/sandbox.kubeconfig')
+  await start($)
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: /● live/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /paused/ })).toBeUndefined()
+  expect(await ui.find({ key: 'aws-sso-url' })).toBeDefined()
+  expect(await ui.find({ key: 'kube-add' })).toBeDefined()
+
+  await ui.press({ key: 'pause-aws' })
+  await ui.press({ key: 'pause-cluster' })
+  expect(await ui.find({ type: 'Text', text: /⏸ paused/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /AWS · dev/ })).toBeDefined() // header keeps the profile
+  expect(await ui.find({ type: 'Text', text: /sandbox/ })).toBeDefined() // and the cluster name
+  expect(await ui.find({ type: 'Text', text: /● live/ })).toBeUndefined()
+  // dropdowns, inputs and logins are gone
+  for (const key of ['aws-sso-url', 'aws-recheck', 'kube-add', 'kube-login', 'kube-method']) {
+    expect(await ui.find({ key })).toBeUndefined()
+  }
+  expect(JSON.stringify(await ui.find({ key: 'pause-aws' }))).toContain('▶')
+  // the Guard card is untouched
+  expect(await ui.find({ key: 'approve-all' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('/deck pause|resume aws|cluster reply with the new state; bare /deck still opens the panel', async ($, on) => {
+  const { state } = pauseWorld(on, '/k/sandbox.kubeconfig')
+  await start($)
+  const opened = state.opens
+  expect(((await $.command.run({ command: 'deck', args: 'pause aws' })) as any).text).toMatch(/aws card paused/)
+  expect(((await $.command.run({ command: 'deck', args: 'pause cluster' })) as any).text).toMatch(/cluster card paused/)
+  expect(((await $.command.run({ command: 'deck', args: 'resume aws' })) as any).text).toMatch(/aws card resumed/)
+  expect(((await $.command.run({ command: 'deck', args: 'resume cluster' })) as any).text).toMatch(/cluster card resumed/)
+  expect(((await $.command.run({ command: 'deck', args: 'pause nope' })) as any).text).toMatch(/usage/)
+  expect(state.opens).toBe(opened) // none of these opened the panel
+  await $.command.run({ command: 'deck', args: '' })
+  expect(state.opens).toBe(opened + 1)
+})
