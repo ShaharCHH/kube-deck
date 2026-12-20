@@ -59,6 +59,11 @@ export const AWS_PROFILE_RE = /^[A-Za-z0-9_][A-Za-z0-9_.@+=,-]*$/
 // kubeconfig; nothing to set). It is a plain TCP connect, checked at most this often.
 export const REACH_CHECK_MS = 10000
 
+// Before the guard asks about a change on a prod (or unlisted) cluster, it tries one fresh TCP connect to
+// the cluster's API for this long. If nothing answers, the cluster is dead (a stale kubeconfig, a tunnel that
+// ended) and the command runs without a question. Never skipped when a proxy is set or the command picks its own cluster.
+export const GUARD_REACH_TIMEOUT_MS = 1500
+
 // Extra addresses to watch next to the API, each shown as a row on the cluster card, up or DOWN. Empty by
 // default. Useful for a local port-forward or tunnel to something the kubeconfig does not name, like a
 // web console on 443. host defaults to 127.0.0.1.

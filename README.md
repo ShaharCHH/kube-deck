@@ -91,6 +91,7 @@ Mods are not sandboxed. Read the code before you install it, and run `claude plu
 | `/deck` | Open the panel (`/deck close` closes it). |
 | `/ctx` | Re-read the kubeconfig and print cluster, project, guard and AWS state. |
 | `/approve-all` | Toggle approve-all; it switches itself off after 15 minutes. |
+| `/guard off` / `/guard on` | Turn the guard off or on for this session. On prod or an unlisted cluster, type the name: `/guard off <cluster name>`. |
 | `/kube-login <api-url>` | Log in to a cluster in the browser. No URL = log in again to the current cluster. |
 | `/aws-login` | Run `aws sso login` for the panel's AWS profile. |
 | `/aws-sso-login <start-url> <sso-region>` | Add an AWS profile from an SSO start URL. |
@@ -141,7 +142,7 @@ A pick sets `AWS_PROFILE` / `KUBECONFIG` for the Claude Code process, but that a
 
 ### Guard, to-do and commands cards
 
-- **Guard:** the `Approve all` button (hotkey `a`) with a countdown while it is on.
+- **Guard:** the `Approve all` button (hotkey `a`) with a countdown while it is on, and `Guard off` (on prod or an unlisted cluster: type the cluster name, then Enter). While the guard is off the card shows `○ guard OFF` and `Guard on`, and the approve-all button is hidden. A muted line `last: skipped, <name> unreachable` shows when the guard let a command through because its cluster did not answer.
 - **Todo / Done:** an add field (Enter adds), `☐` / `☑` per item, `↵ load` (open tasks) to put the task in the prompt box, `x` to delete, `Clear done`, and a `done/total` count.
 - **Cluster commands:** the last 8 cluster-changing commands with their outcome.
 
@@ -155,6 +156,8 @@ Bash commands that change cluster state (`oc`, `kubectl`, `helm`, `argocd`) ask 
 - **It looks inside** loops and `if`s (`for x in a b; do oc delete pod $x; done`), `$(…)` and backticks, `find -exec`, `eval`, `bash -c`, `ssh host oc …`, and wrappers such as `sudo`, `timeout` and `xargs`.
 - **Commands that set their own target** (`--context`, `--kubeconfig`, `--server`, `KUBECONFIG=`) are asked even on non-prod.
 - **What counts as prod:** a cluster is non-prod only if its kubeconfig *file name*, cluster name or API host matches `NONPROD_PATTERNS`. A `PROD_PATTERNS` match always means prod. Anything else is `UNLISTED` and asked like prod, so a prod cluster nobody named "prod" is still guarded. An unreadable cluster is treated as prod.
+- **Dead clusters are not asked about.** A stale kubeconfig (a cluster that is gone, a tunnel that ended) would otherwise ask on every command. When the guard is about to ask, it first tries a fresh TCP connect to the cluster's API (1.5 s, `GUARD_REACH_TIMEOUT_MS`). If nothing answers, or the kubeconfig is readable but names no cluster, the command runs without a question and the audit log says `unreachable`. It still asks when `oc` itself is missing or failing, when `HTTPS_PROXY` / `https_proxy` is set (a proxy may reach what a direct connect cannot), and for commands that set their own target (`--server`, `--context`, `--kubeconfig`, `KUBECONFIG=`, `oc login --server`).
+- **Guard off:** for this session only (never saved; a new session starts guarded). Nothing is asked, prod and retargeting included. Secret redaction, the audit log (outcome `guard-off`) and the recent-commands list keep working. Turning it off also switches approve-all off. On prod or an unlisted cluster you have to type the cluster name, in the panel or as `/guard off <cluster name>`; on non-prod, or when the cluster is known to be down, one press or `/guard off` is enough. It turns itself back on, with a toast saying why, when you switch kubeconfig, when the cluster name or API address changes, or when a cluster that was unreachable answers again. There is no timer. Claude is not told the guard is off.
 - **Approve-all:** the panel button, `/approve-all`, or "Run it + approve all for 15 min" in the dialog. It switches itself off after 15 minutes, checked on every command and by a 1-second timer, and is never persisted: every new session starts guarded.
 
 ## Secret redaction
@@ -169,7 +172,7 @@ Output of cluster commands is masked before Claude reads it.
 
 When the guard asks, the question ends with `Matched: oc delete pod` (what it saw, so a false alarm is obvious). If the command is not really a cluster command, answer `Not a cluster command (run it, report it)`: it runs, and the audit line gets `outcome: false-positive`. `node tests/from-audit.mjs` prints those commands as ready-to-paste classifier test cases and marks the ones the current parser still flags.
 
-`~/.kube-deck/audit.jsonl` (directory `0700`, file `0600`; older world-readable files are tightened on the next write). One JSON line per cluster-changing command: time, outcome (`approved` / `auto` / `non-prod` / `refused` / `false-positive`), cluster, project, repo, what the guard matched (`matched`, e.g. `oc delete pod`), and the command with secrets masked. `/audit` shows the path and the last 10 entries.
+`~/.kube-deck/audit.jsonl` (directory `0700`, file `0600`; older world-readable files are tightened on the next write). One JSON line per cluster-changing command: time, outcome (`approved` / `auto` / `non-prod` / `refused` / `false-positive` / `unreachable` / `guard-off`), cluster, project, repo, what the guard matched (`matched`, e.g. `oc delete pod`), and the command with secrets masked. `/audit` shows the path and the last 10 entries.
 
 The same masking applies to the recent-commands card. Only the logged or shown copy is masked; the command runs as written, and the approval dialog shows it as it is. It covers:
 
@@ -198,6 +201,7 @@ Everything is in `hooks/config.js`:
 | `PROD_PATTERNS` | `/prod/i` | Matched against the kubeconfig path, cluster name and API URL. A match always means prod. |
 | `NONPROD_PATTERNS` | sandbox, dev, test, staging, stage, qa, lab, demo, local, minikube, kind, crc, docker-desktop, rancher-desktop | Matched against the kubeconfig *file name*, cluster name and API host (never the folder, so a home directory called `devops` marks nothing). A letter next to the word breaks the match: `devops` is not `dev`, `sandbox1234` is `sandbox`. **Add your own environment names here.** |
 | `APPROVE_MINUTES` | `15` | How long approve-all stays on. |
+| `GUARD_REACH_TIMEOUT_MS` | `1500` | How long the guard waits for the API to answer before treating the cluster as unreachable and not asking. |
 | `AUDIT_DIR` | `.kube-deck` | Folder under `$HOME` for the audit log. |
 | `WATCH_PORTS` | `[]` | Extra `{ name, port, host? }` addresses shown as `up` / `DOWN` rows on the cluster card. |
 
@@ -224,6 +228,7 @@ claude plugin validate .          # manifest, hooks and state contract
 node tests/classify.test.mjs      # the command classifier
 node tests/from-audit.mjs         # false positives from your audit log, as classifier test cases
 node tests/redact.test.mjs        # secret redaction
+node tests/skip.test.mjs          # when the guard may skip a dead cluster
 claude plugin test                # engine tests (guard, panel, to-do)
 claude --plugin-dir .             # run it; saving a file hot-reloads
 ```
@@ -240,6 +245,7 @@ GitHub Actions runs the plain-Node checks on every push and pull request (module
 | `hooks/reach.js`, `targets.js` | Whether the cluster's API and `WATCH_PORTS` answer (a TCP connect), and the pure address parsing it uses. |
 | `hooks/aws.js` | AWS profile state, login, the profile dropdown and adding a profile from an SSO URL. |
 | `hooks/audit.js` | The recent-commands feed, the audit log, output redaction and the approval question. |
+| `hooks/guardoff.js`, `skip.js` | Guard off (session only) and the last skipped command; the pure rule for "unreachable, so do not ask". |
 | `hooks/approve.js`, `todos.js`, `picked.js`, `shared.js` | Approve-all, the to-do list, what was picked in the panel (kept in session state), and state shared by the panel and the logins. |
 | `hooks/classify.js` | Pure: decides whether a command touches a cluster, changes it, or sets its own target. |
 | `hooks/redact.js` | Pure: masks Secret data in output and secrets in command lines. |

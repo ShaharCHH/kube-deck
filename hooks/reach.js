@@ -4,6 +4,7 @@
 
 import { cluster } from './cluster.js'
 import { WATCH_PORTS } from './config.js'
+import { rearmGuard } from './guardoff.js'
 import { LOCAL_HOST, apiTarget, watchTargets } from './targets.js'
 
 // api: { key: "host:port" it was measured for, up, hint } | null; watched: [{ name, host, port, up }]
@@ -11,9 +12,10 @@ export let reach = { api: null, watched: [] }
 
 // ---------------------------------------------------------------- probes
 // true / false, or null when nc itself could not run (so a missing nc is never shown as "down")
-async function probe($, host, port) {
+// nc counts its -w limit in whole seconds, so a short limit stays under the process timeout and nc reports "down" itself.
+export async function probe($, host, port, limitMs = 2000) {
   try {
-    const r = await $.process.run(['nc', '-z', '-w', '2', host, String(port)], { timeoutMs: 4000 })
+    const r = await $.process.run(['nc', '-z', '-w', String(Math.max(1, Math.floor(limitMs / 1000))), host, String(port)], { timeoutMs: limitMs === 2000 ? 4000 : limitMs })
     if (r.exitCode === 0) return true
     if (r.exitCode === 127 || /not found|no such file/i.test(String(r.stderr || ''))) return null
     return false
@@ -36,6 +38,7 @@ async function resolvesToLocalhost($, host) {
 
 export async function checkReach($) {
   const before = JSON.stringify(reach)
+  const prev = reach.api
   const next = { api: null, watched: [] }
   const target = cluster.known ? apiTarget(cluster.server) : null
   if (target) {
@@ -48,4 +51,14 @@ export async function checkReach($) {
   }
   reach = next
   if (JSON.stringify(reach) !== before) $.ui.invalidate('ui.render')
+  // the API was down and answers again (same address): a tunnel came back, say
+  if (prev && next.api && prev.key === next.api.key && prev.up === false && next.api.up === true) {
+    await rearmGuard($, 'cluster reachable again')
+  }
+}
+
+// The panel's last check says the active cluster's API does not answer.
+export function apiDown() {
+  const target = cluster.known ? apiTarget(cluster.server) : null
+  return Boolean(target && reach.api && reach.api.key === target.key && reach.api.up === false)
 }

@@ -2,9 +2,14 @@ import { expect, mock, test as baseTest } from 'claude-code/testing'
 
 // Every test answers $.ui.toast, so a failing test's output is not buried in "no implementation
 // for ui.toast" lines.
+let toasts: string[] = []
 const test: typeof baseTest = ((name: string, body: any) =>
   baseTest(name, ($: any, on: any) => {
-    on('ui.toast', () => ({ value: undefined }))
+    toasts = []
+    on('ui.toast', (_$: any, e: any) => {
+      toasts.push(JSON.stringify(e))
+      return { value: undefined }
+    })
     return body($, on)
   })) as any
 
@@ -1013,5 +1018,100 @@ test('cluster card: no nc means no verdict, not "unreachable"', async ($, on) =>
   await clock.advance(1500)
   expect(await ui.find({ type: 'Text', text: /UNREACHABLE/ })).toBeUndefined()
   expect(await ui.find({ type: 'Text', text: /reachable/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+// ---- guard off / unreachable skip on the Guard card
+function guardWorld(on: any, kubeconfig: string) {
+  const state = { listening: true, env: { KUBECONFIG: kubeconfig, HOME: '/home/t' } as Record<string, string> }
+  const clock = mock.clock(on, { now: 1_000_000 })
+  mock.store(on)
+  on('env.get', (_$: any, e: any) => ({ value: state.env[e.name] }))
+  on('env.set', (_$: any, e: any) => {
+    state.env[e.name] = e.value
+    return { value: {} }
+  })
+  on('session.root', () => ({ value: '/work/my-repo' }))
+  on('fs.list', (_$: any, e: any) => ({
+    value: String(e.path).endsWith('/.kube') ? [{ name: 'sandbox.kubeconfig', kind: 'file' }, { name: 'prod-eu.kubeconfig', kind: 'file' }] : [],
+  }))
+  on('fs.read', () => ({ value: 'apiVersion: v1\nclusters: []\n' }))
+  on('process.run', (_$: any, e: any) => {
+    if (e.argv[0] === 'oc') return { value: { exitCode: 0, stdout: KUBECONFIG_JSON, stderr: '' } }
+    if (e.argv[0] === 'nc') return { value: { exitCode: state.listening ? 0 : 1, stdout: '', stderr: '' } }
+    return { value: { exitCode: 0, stdout: '', stderr: '' } }
+  })
+  on('tool.call', { tool: 'Bash' } as any, () => ({ result: { stdout: 'ok', stderr: '', interrupted: false } }))
+  on('session.start', (_$: any, e: any) => ({ cwd: e.cwd }))
+  on('command.register', () => ({ value: undefined }))
+  on('tool.register', () => ({ value: undefined }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  return { clock, state }
+}
+
+test('Guard card: non-prod turns off with one press, hides approve-all, and turns back on', async ($, on) => {
+  guardWorld(on, '/k/sandbox.kubeconfig')
+  await $.command.run({ command: 'ctx', args: '' })
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ key: 'guard-off-name' })).toBeUndefined() // nothing to type on non-prod
+  await ui.press({ key: 'guard-off' })
+  expect(await ui.find({ type: 'Text', text: /guard OFF/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /secret redaction · audit log/ })).toBeDefined()
+  expect(await ui.find({ key: 'approve-all' })).toBeUndefined()
+  await ui.press({ key: 'guard-on' })
+  expect(await ui.find({ key: 'approve-all' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /guard OFF/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('Guard card: on prod the cluster name must be typed exactly, and approve-all goes off with the guard', async ($, on) => {
+  guardWorld(on, '/k/prod-eu.kubeconfig')
+  await $.command.run({ command: 'ctx', args: '' })
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ key: 'guard-off' })).toBeUndefined() // no one-press button on prod
+  await ui.press({ key: 'approve-all' })
+  expect(JSON.stringify(await ui.find({ key: 'approve-all' }))).toContain('ON')
+
+  await ui.input({ key: 'guard-off-name', text: 'prod' })
+  expect(await ui.find({ type: 'Text', text: /guard OFF/ })).toBeUndefined() // wrong name: still guarded
+  await ui.input({ key: 'guard-off-name', text: 'prod-eu' })
+  expect(await ui.find({ type: 'Text', text: /guard OFF/ })).toBeDefined()
+  expect(toasts.join('|')).toContain('kube-deck guard OFF. Still on: secret redaction, audit log')
+
+  await ui.press({ key: 'guard-on' })
+  expect(JSON.stringify(await ui.find({ key: 'approve-all' }))).not.toContain('ON') // it was cleared, not just hidden
+  await ui.unmount()
+})
+
+test('guard off comes back by itself on a kubeconfig switch, and when the API is reachable again', async ($, on) => {
+  const { clock, state } = guardWorld(on, '/k/sandbox.kubeconfig')
+  await $.session.start({ cwd: '/work/my-repo', surface: 'terminal', isInteractive: true })
+  const ui = await mount($, 'terminal')
+  await ui.press({ key: 'guard-off' })
+  await ui.select({ key: 'kubeconfig-select', value: '/home/t/.kube/prod-eu.kubeconfig' })
+  expect(await ui.find({ type: 'Text', text: /guard OFF/ })).toBeUndefined()
+  expect(toasts.join('|')).toContain('guard back on: kubeconfig switched')
+
+  // API goes down, guard off, API comes back: DOWN -> UP re-arms
+  toasts.length = 0
+  state.listening = false
+  await clock.advance(11000)
+  await ui.press({ key: 'guard-off' }) // down: prod name not needed, one press
+  expect(await ui.find({ type: 'Text', text: /guard OFF/ })).toBeDefined()
+  state.listening = true
+  await clock.advance(11000)
+  expect(await ui.find({ type: 'Text', text: /guard OFF/ })).toBeUndefined()
+  expect(toasts.join('|')).toContain('guard back on: cluster reachable again')
+  await ui.unmount()
+})
+
+test('Guard card: a skipped command shows "last: skipped, <name> unreachable"', async ($, on) => {
+  const { state } = guardWorld(on, '/k/prod-eu.kubeconfig')
+  await $.command.run({ command: 'ctx', args: '' })
+  const ui = await mount($, 'terminal')
+  expect(await ui.find({ type: 'Text', text: /last: skipped/ })).toBeUndefined()
+  state.listening = false
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod x' } as any)
+  expect(JSON.stringify(await ui.find({ type: 'Text', text: /last: skipped/ }))).toContain('last: skipped, prod-eu unreachable')
   await ui.unmount()
 })

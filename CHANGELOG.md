@@ -4,6 +4,10 @@ All notable changes to kube-deck. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+### Added
+- **The guard no longer asks about a cluster that cannot be reached.** Before asking, it makes a fresh 1.5 s TCP connect to the API (`GUARD_REACH_TIMEOUT_MS`). If nothing answers, or the kubeconfig is readable but has no cluster, the command runs and is logged as `unreachable`; the Guard card shows `last: skipped, <name> unreachable`. Still asked: `oc` missing or failing, `HTTPS_PROXY` / `https_proxy` set, and commands that set their own target.
+- **Guard off, for this session only.** Panel button or `/guard off` / `/guard on`. On prod or an unlisted cluster the cluster name must be typed (`/guard off <cluster name>` or the Guard card). While off nothing is asked, but redaction and the audit log (`guard-off`) still run, and approve-all is switched off. It turns itself back on, with a toast, when the kubeconfig is switched, the cluster name or API address changes, or an unreachable cluster answers again.
+
 ### Changed
 - **The guard no longer prompts for text that only mentions a cluster command.** The classifier now reads the command line like a shell: quoted text, comments and heredoc bodies are data, so `git commit -m "fix oc delete"`, `echo "a; oc delete x"` and `cat <<EOF ... EOF` pass silently. Things that do run are still checked, also inside quotes: `$(...)`, backticks, `bash -c '...'`, `eval`, `ssh host '...'`, `bash <<EOF`, `echo "oc delete x" | bash`. Beyond three levels of nesting it assumes the command changes something.
 - **The approval question says what the guard matched** (`Matched: oc delete pod`) and offers `Not a cluster command (run it, report it)`. That answer runs the command and logs it as `false-positive`; `node tests/from-audit.mjs` turns those log lines into classifier test cases. The audit log also gets a `matched` field.
