@@ -49,8 +49,14 @@ const READ = {
     },
   },
   helm: {
-    single: ['list', 'ls', 'status', 'get', 'history', 'show', 'search', 'template', 'lint', 'version', 'env', 'verify'],
-    pair: { repo: ['list'], plugin: ['list'] },
+    single: ['list', 'ls', 'status', 'get', 'history', 'show', 'search', 'template', 'lint', 'version', 'env', 'verify',
+      // these only read or write local files, never the cluster
+      'package', 'pull', 'create'],
+    pair: {
+      repo: ['list', 'add', 'update', 'remove', 'index'],
+      dependency: ['build', 'update', 'list'],
+      plugin: ['list', 'install', 'uninstall', 'update'],
+    },
   },
   argocd: {
     single: ['version'],
