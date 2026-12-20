@@ -3,7 +3,7 @@ import { aws, awsSso, checkAws, loginAws, loginAwsSso, resolveAws } from './aws.
 import { cluster, discoverKubeconfigs, kubeLogin, levelLabel, loginKube, loginKubeOidc, refreshCluster } from './cluster.js'
 import { APPROVE_MINUTES, AUDIT_DIR, PANE, PANE_COLUMNS, REACH_CHECK_MS, TODO_TOOL, newId } from './config.js'
 import { registerGuard } from './guard.js'
-import { guardOff, needsTypedName, setGuardOff } from './guardoff.js'
+import { guardOff, offWord, proxySet, setGuardOff } from './guardoff.js'
 import { registerPanel } from './panel.js'
 import { apiDown, checkReach } from './reach.js'
 import { wanted } from './shared.js'
@@ -29,7 +29,7 @@ export function register(on) {
     })
     await $.command.register({
       name: 'guard',
-      description: 'Guard off / on for this session: "/guard off" (on prod: "/guard off <cluster name>"), "/guard on"',
+      description: 'Guard off / on for this session: "/guard off" (on prod: "/guard off <cluster name>"; unknown cluster: "/guard off off"), "/guard on"',
       immediate: true,
     })
     await $.command.register({
@@ -237,9 +237,10 @@ export function register(on) {
     }
     if (what !== 'off') return { text: 'guard is ' + (guardOff ? 'OFF' : 'on') + ' | usage: /guard off, /guard on' }
     await refreshCluster($)
-    // prod and unlisted need the cluster name typed, here or in the panel: the command is no way round it
-    if (needsTypedName(cluster.level, apiDown()) && rest.join(' ') !== cluster.name) {
-      return { text: cluster.name + ' is ' + levelLabel() + '. To turn the guard off, type /guard off ' + cluster.name + ' or type the name in the Guard card.' }
+    // prod and unlisted need the cluster name typed, an unreadable cluster the word "off": the command is no way round it
+    const word = offWord(cluster.level, cluster.name, apiDown(), await proxySet($))
+    if (word && rest.join(' ') !== word) {
+      return { text: (cluster.known ? cluster.name + ' is ' + levelLabel() : 'the cluster is unknown') + '. To turn the guard off, type /guard off ' + word + ' or type it in the Guard card.' }
     }
     await setGuardOff($, true)
     return { text: 'guard is OFF: nothing is asked. Still on: secret redaction, audit log. /guard on turns it back on.' }

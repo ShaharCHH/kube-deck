@@ -4,7 +4,7 @@ import { audit, describeVerdict, matchedHits, record, redactResult } from './aud
 import { aws, awsSource } from './aws.js'
 import { cluster, refreshCluster } from './cluster.js'
 import { APPROVE_LABEL, FALSE_POSITIVE_LABEL, GUARD_REACH_TIMEOUT_MS } from './config.js'
-import { guardOff, setLastSkip } from './guardoff.js'
+import { guardOff, proxySet, setLastSkip } from './guardoff.js'
 import { exportPrefix, getPicked, syncEnvFile } from './picked.js'
 import { probe } from './reach.js'
 import { unreachableSkip } from './skip.js'
@@ -14,11 +14,6 @@ import { apiTarget } from './targets.js'
 // profile on show when it did not come from AWS_PROFILE (.aws-profile, or the only profile).
 export async function shellExports($) {
   return { ...(aws.profile && awsSource !== 'env' ? { AWS_PROFILE: aws.profile } : {}), ...(await getPicked($)) }
-}
-
-// A proxy in the environment means oc may get through where a direct connect to the API fails.
-async function proxySet($) {
-  return Boolean(((await $.env.get('HTTPS_PROXY')) ?? '') || ((await $.env.get('https_proxy')) ?? ''))
 }
 
 // Called only when the guard would ask. A fresh TCP connect to the API (not the panel's 10 s old

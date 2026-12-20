@@ -12,16 +12,33 @@ export let reach = { api: null, watched: [] }
 
 // ---------------------------------------------------------------- probes
 // true / false, or null when nc itself could not run (so a missing nc is never shown as "down")
-// nc counts its -w limit in whole seconds, so a short limit stays under the process timeout and nc reports "down" itself.
+// macOS nc ignores -w while connecting (a blackholed address took 75 s), so it also gets -G, its connect
+// timeout. Other netcats may not know -G: a usage error on the first try drops it for good and retries once.
+// A usage error is "could not check" (null), never "down": that would let the guard skip a prod question.
+let ncHasG = true
+const NC_USAGE = /usage|illegal option|invalid option|unknown option/i
+
 export async function probe($, host, port, limitMs = 2000) {
-  try {
-    const r = await $.process.run(['nc', '-z', '-w', String(Math.max(1, Math.floor(limitMs / 1000))), host, String(port)], { timeoutMs: limitMs === 2000 ? 4000 : limitMs })
-    if (r.exitCode === 0) return true
-    if (r.exitCode === 127 || /not found|no such file/i.test(String(r.stderr || ''))) return null
-    return false
-  } catch {
-    return null
+  const secs = String(Math.max(1, Math.floor(limitMs / 1000)))
+  for (const useG of ncHasG ? [true, false] : [false]) {
+    try {
+      const argv = ['nc', '-z', ...(useG ? ['-G', secs] : []), '-w', secs, host, String(port)]
+      // headroom over nc's own limit, so nc reports "down" itself instead of being killed
+      const r = await $.process.run(argv, { timeoutMs: Number(secs) * 1000 + 1500 })
+      if (r.exitCode === 0) return true
+      const err = String(r.stderr || '')
+      if (r.exitCode === 127 || /not found|no such file/i.test(err)) return null
+      if (NC_USAGE.test(err)) {
+        if (!useG) return null
+        ncHasG = false
+        continue
+      }
+      return false
+    } catch {
+      return null
+    }
   }
+  return null
 }
 
 // Does this name resolve to this machine? Asked of the system resolver like any program would, so /etc/hosts

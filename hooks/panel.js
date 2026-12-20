@@ -3,7 +3,7 @@ import { activity, hhmm } from './audit.js'
 import { addSsoProfile, aws, awsProfiles, awsSso, checkAws, setAwsSso, switchAws } from './aws.js'
 import { addKubeconfig, clearSecrets, cluster, kubeAdd, kubeLogin, kubeconfig, kubeconfigs, setKubeLogin, switchKubeconfig } from './cluster.js'
 import { PANE, PANE_COLUMNS, THEME, newId } from './config.js'
-import { guardOff, lastSkip, needsTypedName, setGuardOff } from './guardoff.js'
+import { guardOff, lastSkip, offWord, proxySet, setGuardOff } from './guardoff.js'
 import { apiDown, checkReach, reach } from './reach.js'
 import { apiTarget } from './targets.js'
 import { drafts, secrets, wanted } from './shared.js'
@@ -395,12 +395,12 @@ export function registerPanel(on) {
 
     // ---- guard
     // Turning it off: one press, or (prod / unlisted, API not known to be down) the cluster name typed exactly.
-    const typedOff = needsTypedName(cluster.level, apiDown())
+    const word = offWord(cluster.level, cluster.name, apiDown(), await proxySet($))
     const tryOff = async (value) => {
-      const ok = value.trim() === cluster.name
+      const ok = value.trim() === word
       offDraft = ''
       if (ok) await setGuardOff($, true)
-      else $.ui.toast('kube-deck: that is not the cluster name, the guard stays on')
+      else $.ui.toast('kube-deck: that is not "' + word + '", the guard stays on')
       $.ui.invalidate('ui.render')
     }
     const guardCard = card(
@@ -440,13 +440,13 @@ export function registerPanel(on) {
                   await setApprove($, !armed)
                 },
               }),
-              ...(typedOff
+              ...(word
                 ? [
-                    Text({ color: THEME.muted, wrap: 'wrap', children: ['type ' + cluster.name + ' to turn the guard off'] }),
+                    Text({ color: THEME.muted, wrap: 'wrap', children: ['type ' + word + ' to turn the guard off'] }),
                     Input({
                       key: 'guard-off-name',
                       label: 'off',
-                      placeholder: cluster.name,
+                      placeholder: word,
                       value: offDraft,
                       submitLabel: 'turn off',
                       onInput: (value) => {

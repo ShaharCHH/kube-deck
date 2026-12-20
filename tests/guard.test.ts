@@ -25,7 +25,7 @@ function world(on: any, opts: { kubeconfig: string; answer?: string; nc?: 'up' |
   const clock = mock.clock(on, { now: 1_700_000_000_000 })
   mock.store(on)
   // changeable while a test runs: process.run and the env can only be mocked once per test
-  const ctl = { nc: opts.nc ?? 'up', server: opts.server ?? 'https://api.x.example.com:6443', ncThrows: false }
+  const ctl = { nc: opts.nc ?? 'up', server: opts.server ?? 'https://api.x.example.com:6443', ncThrows: false, noG: false, usage: false }
   const env: Record<string, string> = { KUBECONFIG: opts.kubeconfig, HOME: '/home/t', ...(opts.env ?? {}) }
   mock.env(on, env)
   const seen = { asks: [] as string[], ran: [] as string[], audit: [] as any[], modes: [] as string[], nc: [] as string[], env, ctl }
@@ -41,6 +41,8 @@ function world(on: any, opts: { kubeconfig: string; answer?: string; nc?: 'up' |
     if (argv[0] === 'nc') {
       if (ctl.ncThrows) throw new Error('boom')
       seen.nc.push(argv.slice(1).join(' '))
+      // a netcat without -G (or one that only prints usage) exits 1 with a usage message, not "down"
+      if (ctl.usage || (ctl.noG && argv.includes('-G'))) return { value: { exitCode: 1, stdout: '', stderr: 'nc: invalid option -- G\nusage: nc [-options] host port' } }
       return { value: { exitCode: ctl.nc === 'down' ? 1 : 0, stdout: '', stderr: '' } }
     }
     if (argv[0] === 'chmod') seen.modes.push(argv[1] + ' ' + argv[2])
@@ -176,7 +178,7 @@ test('prod, API does not answer: the change runs without a question, audited as 
   expect(seen.asks.length).toBe(0)
   expect(seen.ran).toEqual(['oc delete pod x'])
   expect(seen.audit.at(-1).outcome).toBe('unreachable')
-  expect(seen.nc.at(-1)).toBe('-z -w 1 api.x.example.com 6443') // a fresh, short connect to the API
+  expect(seen.nc.at(-1)).toBe('-z -G 1 -w 1 api.x.example.com 6443') // a fresh, short connect to the API
 })
 
 test('prod, API answers: still asked', async ($, on) => {
@@ -268,4 +270,36 @@ test('guard off is re-armed when the API server changes', async ($, on) => {
   ctl.server = 'https://api.y.example.com:6443'
   await $.tool.call({ tool: 'Bash', command: 'oc get pods' } as any)
   expect(toasts.join('|')).toContain('guard back on: cluster changed')
+})
+
+// ---- nc quirks
+test('a netcat without -G: the usage error is retried without it, and a dead API is still skipped', async ($, on) => {
+  const { seen, ctl } = world(on, { kubeconfig: '/k/sno.kubeconfig', nc: 'down' })
+  ctl.noG = true
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod x' } as any)
+  expect(seen.nc).toEqual(['-z -G 1 -w 1 api.x.example.com 6443', '-z -w 1 api.x.example.com 6443'])
+  expect(seen.asks.length).toBe(0)
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod y' } as any)
+  expect(seen.nc.at(-1)).toBe('-z -w 1 api.x.example.com 6443') // -G is never tried again
+  expect(seen.nc.length).toBe(3)
+})
+
+test('a usage error is "could not check", never "down": the guard still asks', async ($, on) => {
+  const { seen, ctl } = world(on, { kubeconfig: '/k/sno.kubeconfig', nc: 'down', answer: 'Refuse' })
+  ctl.usage = true
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod x' } as any)
+  expect(seen.asks.length).toBe(1)
+})
+
+// ---- guard off on a cluster that cannot be read: the word "off"
+test('guard off with an unreadable cluster needs the word off', async ($, on) => {
+  const { seen } = world(on, { kubeconfig: '/k/sno.kubeconfig', oc: 'fail', answer: 'Refuse' })
+  const r: any = await $.command.run({ command: 'guard', args: 'off' })
+  expect(String(r.text)).toContain('/guard off off')
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod x' } as any)
+  expect(seen.asks.length).toBe(1)
+  await $.command.run({ command: 'guard', args: 'off off' })
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod y' } as any)
+  expect(seen.asks.length).toBe(1)
+  expect(seen.audit.at(-1).outcome).toBe('guard-off')
 })

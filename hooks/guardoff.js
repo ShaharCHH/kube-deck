@@ -8,10 +8,18 @@ export let guardOff = false
 // { at, name } of the last command run without a question because its cluster was unreachable
 export let lastSkip = null
 
-// Prod and unlisted clusters make you type the cluster name first, unless the API is known to be down
-// (then the guard would not ask anyway, so a one-click off costs nothing).
-export function needsTypedName(level, apiDown) {
-  return (level === 'prod' || level === 'unlisted') && !apiDown
+// What has to be typed to turn the guard off ('' = nothing, one press). Prod and unlisted: the cluster name,
+// unless the API is known to be down and no proxy is set (then the guard would not ask anyway). A cluster
+// that could not be read has no name to type, so it is the word "off".
+export function offWord(level, name, apiDown, proxy) {
+  if (level === 'strict') return 'off'
+  if (level === 'prod' || level === 'unlisted') return apiDown && !proxy ? '' : name
+  return ''
+}
+
+// A proxy in the environment means oc may get through where a direct connect to the API fails.
+export async function proxySet($) {
+  return Boolean(((await $.env.get('HTTPS_PROXY')) ?? '') || ((await $.env.get('https_proxy')) ?? ''))
 }
 
 export async function setGuardOff($, on) {

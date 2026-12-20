@@ -995,7 +995,7 @@ test('cluster card: the API row follows whether the kubeconfig\'s address answer
   const ui = await mount($, 'terminal')
 
   await clock.advance(1500)
-  expect(probes[0]).toEqual(['nc', '-z', '-w', '2', 'api.x.example.com', '6443']) // from the kubeconfig, nothing set
+  expect(probes[0]).toEqual(['nc', '-z', '-G', '2', '-w', '2', 'api.x.example.com', '6443']) // from the kubeconfig, nothing set
   expect(JSON.stringify(await ui.find({ type: 'Text', text: /reachable/ }))).toContain('reachable')
   expect(await ui.find({ type: 'Text', text: /may have ended/ })).toBeUndefined()
 
