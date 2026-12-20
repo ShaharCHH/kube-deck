@@ -3,13 +3,16 @@ import { activity, hhmm } from './audit.js'
 import { addSsoProfile, aws, awsProfiles, awsSso, checkAws, setAwsSso, switchAws } from './aws.js'
 import { addKubeconfig, clearSecrets, cluster, kubeAdd, kubeLogin, kubeconfig, kubeconfigs, setKubeLogin, switchKubeconfig } from './cluster.js'
 import { PANE, PANE_COLUMNS, THEME, newId } from './config.js'
-import { checkReach, reach } from './reach.js'
+import { guardOff, lastSkip, offWord, proxySet, setGuardOff } from './guardoff.js'
+import { apiDown, checkReach, reach } from './reach.js'
 import { apiTarget } from './targets.js'
 import { drafts, secrets, wanted } from './shared.js'
 import { SPLIT_STORE_NOTE, mutateTodos, otherStores, repoName, todos } from './todos.js'
 
 // Text typed in the panel's add field, kept so a redraw doesn't wipe a half-typed task.
 let draft = ''
+// Text typed in the Guard card's "type the cluster name" field; cleared after every try.
+let offDraft = ''
 // Cards the person folded down to their header, by card id.
 const folded = {}
 
@@ -391,41 +394,95 @@ export function registerPanel(on) {
     ])
 
     // ---- guard
+    // Turning it off: one press, or (prod / unlisted, API not known to be down) the cluster name typed exactly.
+    const word = offWord(cluster.level, cluster.name, apiDown(), await proxySet($))
+    const tryOff = async (value) => {
+      const ok = value.trim() === word
+      offDraft = ''
+      if (ok) await setGuardOff($, true)
+      else $.ui.toast('kube-deck: that is not "' + word + '", the guard stays on')
+      $.ui.invalidate('ui.render')
+    }
     const guardCard = card(
       'guard',
       'Guard',
-      armed ? chip('ON · ' + mmss(approveUntil - now), THEME.warn) : Text({ color: THEME.ok, children: ['● guarding'] }),
-      armed ? THEME.warn : THEME.accent,
-      [
-        [
-          Button({
-            key: 'approve-all',
-            label: armed ? '■  ON · press to stop  (a)' : '▶  Approve all  (a)',
-            hotkey: 'a',
-            variant: armed ? 'primary' : 'secondary',
-            hover: { scope: 'hv-approve', color: THEME.onColor, backgroundColor: armed ? THEME.warn : THEME.accent },
-            onPress: async () => {
-              await setApprove($, !armed)
-            },
-          }),
-        ],
-        [
-          Text({
-            color: armed ? THEME.warn : THEME.muted,
-            wrap: 'wrap',
-            children: [
-              armed
-                ? 'Changes run WITHOUT asking, prod included, until the timer ends.'
-                : cluster.level === 'unlisted'
-                  ? 'Name not in NONPROD_PATTERNS, so treated as prod: asking before every cluster-changing command.'
-                  : cluster.isProd
-                  ? 'Asking before every cluster-changing command.'
-                  : 'Non-prod: only commands that set their own target are asked.',
+      guardOff
+        ? chip('○ guard OFF', THEME.warn)
+        : armed
+          ? chip('ON · ' + mmss(approveUntil - now), THEME.warn)
+          : Text({ color: THEME.ok, children: ['● guarding'] }),
+      guardOff || armed ? THEME.warn : THEME.accent,
+      guardOff
+        ? [
+            [
+              Button({
+                key: 'guard-on',
+                label: '▶  Guard on',
+                variant: 'primary',
+                hover: { scope: 'hv-guard', color: THEME.onColor, backgroundColor: THEME.accent },
+                onPress: () => setGuardOff($, false),
+              }),
             ],
-          }),
-          Text({ color: THEME.muted, wrap: 'wrap', children: ['Secrets are redacted from output. Log: /audit'] }),
-        ],
-      ],
+            [
+              Text({ color: THEME.warn, wrap: 'wrap', children: ['Nothing is asked until you turn it back on, or the cluster, kubeconfig or connection changes.'] }),
+              Text({ color: THEME.muted, wrap: 'wrap', children: ['still on: secret redaction · audit log'] }),
+            ],
+          ]
+        : [
+            [
+              Button({
+                key: 'approve-all',
+                label: armed ? '■  ON · press to stop  (a)' : '▶  Approve all  (a)',
+                hotkey: 'a',
+                variant: armed ? 'primary' : 'secondary',
+                hover: { scope: 'hv-approve', color: THEME.onColor, backgroundColor: armed ? THEME.warn : THEME.accent },
+                onPress: async () => {
+                  await setApprove($, !armed)
+                },
+              }),
+              ...(word
+                ? [
+                    Text({ color: THEME.muted, wrap: 'wrap', children: ['type ' + word + ' to turn the guard off'] }),
+                    Input({
+                      key: 'guard-off-name',
+                      label: 'off',
+                      placeholder: word,
+                      value: offDraft,
+                      submitLabel: 'turn off',
+                      onInput: (value) => {
+                        offDraft = value
+                      },
+                      onSubmit: tryOff,
+                    }),
+                  ]
+                : [
+                    Button({
+                      key: 'guard-off',
+                      label: '○  Guard off',
+                      variant: 'secondary',
+                      hover: { scope: 'hv-guard', color: THEME.onColor, backgroundColor: THEME.warn },
+                      onPress: () => setGuardOff($, true),
+                    }),
+                  ]),
+            ],
+            [
+              Text({
+                color: armed ? THEME.warn : THEME.muted,
+                wrap: 'wrap',
+                children: [
+                  armed
+                    ? 'Changes run WITHOUT asking, prod included, until the timer ends.'
+                    : cluster.level === 'unlisted'
+                      ? 'Name not in NONPROD_PATTERNS, so treated as prod: asking before every cluster-changing command.'
+                      : cluster.isProd
+                      ? 'Asking before every cluster-changing command.'
+                      : 'Non-prod: only commands that set their own target are asked.',
+                ],
+              }),
+              Text({ color: THEME.muted, wrap: 'wrap', children: ['Secrets are redacted from output. Log: /audit'] }),
+              ...(lastSkip ? [Text({ color: THEME.muted, wrap: 'wrap', children: ['last: skipped, ' + lastSkip.name + ' unreachable'] })] : []),
+            ],
+          ],
     )
 
     // ---- todos: open tasks in the Todo card, finished ones in the Done card
@@ -560,6 +617,8 @@ export function registerPanel(on) {
       refused: ['REFUSED', THEME.danger],
       auto: ['AUTO', THEME.warn],
       'non-prod': ['non-prod', THEME.muted],
+      unreachable: ['unreachable', THEME.muted],
+      'guard-off': ['guard OFF', THEME.warn],
       'false-positive': ['not a cmd', THEME.muted],
     }
     const activityCard = card('commands', 'Cluster commands', undefined, THEME.muted, [
@@ -585,7 +644,7 @@ export function registerPanel(on) {
     // card always show. The guard and command cards appear once a cluster is detected, a
     // cluster command has run, or approve-all is on. The guard itself never depends on what is
     // drawn: it acts on every cluster command either way.
-    const showCluster = cluster.known || activity.length > 0 || armed || kubeconfigs.length > 0 || kubeLogin.status === 'logging'
+    const showCluster = cluster.known || activity.length > 0 || armed || guardOff || kubeconfigs.length > 0 || kubeLogin.status === 'logging'
     return Box({
       flexDirection: 'column',
       gap: 1,

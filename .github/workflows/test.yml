@@ -38,3 +38,6 @@ jobs:
 
       - name: Reachability targets
         run: node tests/reach.test.mjs
+
+      - name: Unreachable-cluster decision
+        run: node tests/skip.test.mjs

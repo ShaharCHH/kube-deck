@@ -3,8 +3,9 @@ import { aws, awsSso, checkAws, loginAws, loginAwsSso, resolveAws } from './aws.
 import { cluster, discoverKubeconfigs, kubeLogin, levelLabel, loginKube, loginKubeOidc, refreshCluster } from './cluster.js'
 import { APPROVE_MINUTES, AUDIT_DIR, PANE, PANE_COLUMNS, REACH_CHECK_MS, TODO_TOOL, newId } from './config.js'
 import { registerGuard } from './guard.js'
+import { guardOff, offWord, proxySet, setGuardOff } from './guardoff.js'
 import { registerPanel } from './panel.js'
-import { checkReach } from './reach.js'
+import { apiDown, checkReach } from './reach.js'
 import { wanted } from './shared.js'
 import { formatTodos, loadTodos, mutateTodos, todos } from './todos.js'
 
@@ -24,6 +25,11 @@ export function register(on) {
     await $.command.register({
       name: 'approve-all',
       description: 'Toggle approve-all (switches itself off after ' + APPROVE_MINUTES + ' minutes)',
+      immediate: true,
+    })
+    await $.command.register({
+      name: 'guard',
+      description: 'Guard off / on for this session: "/guard off" (on prod: "/guard off <cluster name>"; unknown cluster: "/guard off off"), "/guard on"',
       immediate: true,
     })
     await $.command.register({
@@ -213,6 +219,7 @@ export function register(on) {
   })
 
   on('command.run', { command: 'approve-all' }, async ($) => {
+    if (guardOff) return { text: 'the guard is off, so there is nothing to approve: /guard on first' }
     const turnOn = !(await approveActive($))
     await setApprove($, turnOn)
     return {
@@ -220,6 +227,23 @@ export function register(on) {
         ? 'approve-all is ON for ' + APPROVE_MINUTES + ' min: cluster-changing commands run without asking, prod included'
         : 'approve-all is off',
     }
+  })
+
+  on('command.run', { command: 'guard' }, async ($, e) => {
+    const [what, ...rest] = String(e.args ?? '').trim().split(/\s+/)
+    if (what === 'on') {
+      await setGuardOff($, false)
+      return { text: 'guard is on' }
+    }
+    if (what !== 'off') return { text: 'guard is ' + (guardOff ? 'OFF' : 'on') + ' | usage: /guard off, /guard on' }
+    await refreshCluster($)
+    // prod and unlisted need the cluster name typed, an unreadable cluster the word "off": the command is no way round it
+    const word = offWord(cluster.level, cluster.name, apiDown(), await proxySet($))
+    if (word && rest.join(' ') !== word) {
+      return { text: (cluster.known ? cluster.name + ' is ' + levelLabel() : 'the cluster is unknown') + '. To turn the guard off, type /guard off ' + word + ' or type it in the Guard card.' }
+    }
+    await setGuardOff($, true)
+    return { text: 'guard is OFF: nothing is asked. Still on: secret redaction, audit log. /guard on turns it back on.' }
   })
 
   on('command.run', { command: 'ctx' }, async ($) => {
@@ -231,6 +255,7 @@ export function register(on) {
         (cluster.known ? cluster.name : 'no cluster found') +
         ' | project: ' + (cluster.namespace || 'default') +
         ' | prod: ' + cluster.isProd + ' (' + levelLabel() + ')' +
+        ' | guard: ' + (guardOff ? 'OFF' : 'on') +
         ' | approve-all: ' + (await approveActive($)) +
         ' | aws: ' + (aws.profile ? aws.profile + ' (' + aws.status + ')' : 'no profile'),
     }

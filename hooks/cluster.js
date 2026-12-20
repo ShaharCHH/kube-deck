@@ -2,6 +2,7 @@
 
 import { approveAll, setApprove } from './approve.js'
 import { KUBECTL_CLI, KUBE_CLI, KUBE_CRED_LOGIN_MS, KUBE_LOGIN_MS, KUBE_SERVER_RE, NONPROD_PATTERNS, OIDC_CLIENT_RE, OIDC_ISSUER_RE, PROD_PATTERNS } from './config.js'
+import { rearmGuard } from './guardoff.js'
 import { setPicked } from './picked.js'
 import { drafts, secrets } from './shared.js'
 
@@ -9,7 +10,12 @@ import { drafts, secrets } from './shared.js'
 // Module variables reset on reload; the todo list is reloaded from $.store in session.start.
 // approveAll is deliberately never persisted: every new session starts guarded.
 // level: strict (unreadable) | prod (matches PROD_PATTERNS) | unlisted (matches neither list) | nonprod
-export let cluster = { known: false, name: '', namespace: '', server: '', isProd: true, level: 'strict' }
+// readOk: `oc config view` ran and gave a kubeconfig; false when oc is missing or failed. Apart from
+// `known` so the guard can tell "oc broke" (stay strict) from "the kubeconfig has no cluster" (nothing to reach).
+export let cluster = { known: false, readOk: false, name: '', namespace: '', server: '', isProd: true, level: 'strict' }
+
+// name + API server of the last successful read; compared on the next one to notice a different cluster.
+let identity = ''
 
 export let kubeconfigs = []
 
@@ -65,7 +71,14 @@ export async function refreshCluster($) {
         ? 'nonprod'
         : 'unlisted'
 
-  cluster = { known, name, namespace, server, isProd: level !== 'nonprod', level }
+  cluster = { known, readOk: Boolean(info), name, namespace, server, isProd: level !== 'nonprod', level }
+  // A failed read says nothing about which cluster this is, so only a good read can change the identity.
+  if (info) {
+    const next = name + '|' + server
+    const changed = identity !== '' && identity !== next
+    identity = next
+    if (changed) await rearmGuard($, 'cluster changed')
+  }
   $.ui.invalidate('ui.render')
 }
 
@@ -113,6 +126,7 @@ export async function switchKubeconfig($, path) {
   if (wasArmed) await setApprove($, false)
   await setPicked($, 'KUBECONFIG', path)
   kubeconfig = path
+  await rearmGuard($, 'kubeconfig switched')
   await refreshCluster($) // re-judges prod / non-prod for the new file
   $.ui.toast('Kubeconfig is now ' + path.split('/').pop() + (wasArmed ? '; approve-all switched off' : ''))
 }

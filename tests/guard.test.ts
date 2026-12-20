@@ -2,9 +2,14 @@ import { expect, mock, test as baseTest } from 'claude-code/testing'
 
 // Every test answers $.ui.toast, so a failing test's output is not buried in "no implementation
 // for ui.toast" lines.
+let toasts: string[] = []
 const test: typeof baseTest = ((name: string, body: any) =>
   baseTest(name, ($: any, on: any) => {
-    on('ui.toast', () => ({ value: undefined }))
+    toasts = []
+    on('ui.toast', (_$: any, e: any) => {
+      toasts.push(JSON.stringify(e))
+      return { value: undefined }
+    })
     return body($, on)
   })) as any
 
@@ -15,15 +20,31 @@ const KUBECONFIG_JSON = JSON.stringify({
 const SECRET_YAML = 'apiVersion: v1\ndata:\n  password: c3VwZXJzZWNyZXQ=\nkind: Secret\nmetadata:\n  name: demo\n'
 
 // Sets up the world beneath the plugin and returns what the plugin did to it.
-function world(on: any, opts: { kubeconfig: string; answer?: string }) {
+// nc: what a TCP connect to the API does ('up' by default); oc: what `oc config view` gives; env: extra variables
+function world(on: any, opts: { kubeconfig: string; answer?: string; nc?: 'up' | 'down'; oc?: 'ok' | 'fail' | 'nocluster'; env?: Record<string, string>; server?: string }) {
   const clock = mock.clock(on, { now: 1_700_000_000_000 })
   mock.store(on)
-  mock.env(on, { KUBECONFIG: opts.kubeconfig, HOME: '/home/t' })
-  const seen = { asks: [] as string[], ran: [] as string[], audit: [] as any[], modes: [] as string[] }
+  // changeable while a test runs: process.run and the env can only be mocked once per test
+  const ctl = { nc: opts.nc ?? 'up', server: opts.server ?? 'https://api.x.example.com:6443', ncThrows: false, noG: false, usage: false }
+  const env: Record<string, string> = { KUBECONFIG: opts.kubeconfig, HOME: '/home/t', ...(opts.env ?? {}) }
+  mock.env(on, env)
+  const seen = { asks: [] as string[], ran: [] as string[], audit: [] as any[], modes: [] as string[], nc: [] as string[], env, ctl }
+
   on('session.root', () => ({ value: '/work/my-repo' }))
   on('process.run', (_$: any, e: any) => {
     const argv: string[] = e.argv
-    if (argv[0] === 'oc') return { value: { exitCode: 0, stdout: KUBECONFIG_JSON, stderr: '' } }
+    if (argv[0] === 'oc') {
+      if (opts.oc === 'fail') return { value: { exitCode: 1, stdout: '', stderr: 'oc: not found' } }
+      if (opts.oc === 'nocluster') return { value: { exitCode: 0, stdout: JSON.stringify({ clusters: null, contexts: null }), stderr: '' } }
+      return { value: { exitCode: 0, stdout: KUBECONFIG_JSON.replace('https://api.x.example.com:6443', ctl.server), stderr: '' } }
+    }
+    if (argv[0] === 'nc') {
+      if (ctl.ncThrows) throw new Error('boom')
+      seen.nc.push(argv.slice(1).join(' '))
+      // a netcat without -G (or one that only prints usage) exits 1 with a usage message, not "down"
+      if (ctl.usage || (ctl.noG && argv.includes('-G'))) return { value: { exitCode: 1, stdout: '', stderr: 'nc: invalid option -- G\nusage: nc [-options] host port' } }
+      return { value: { exitCode: ctl.nc === 'down' ? 1 : 0, stdout: '', stderr: '' } }
+    }
     if (argv[0] === 'chmod') seen.modes.push(argv[1] + ' ' + argv[2])
     if (argv[0] === 'sh' && /umask 077/.test(argv[2] ?? '') && /tee -a/.test(argv[2])) seen.audit.push(JSON.parse(String(e.init?.stdin).trim()))
     return { value: { exitCode: 0, stdout: '', stderr: '' } }
@@ -40,7 +61,7 @@ function world(on: any, opts: { kubeconfig: string; answer?: string }) {
     const stdout = /get secret/.test(e.command) ? SECRET_YAML : 'ok'
     return { result: { stdout, stderr: '', interrupted: false } }
   })
-  return { clock, seen }
+  return { clock, seen, ctl }
 }
 
 test('prod: a refused change is denied and audited, a read passes', async ($, on) => {
@@ -148,4 +169,137 @@ test('the question names what the classifier matched, and "not a cluster command
   expect(seen.ran.length).toBe(1)
   expect(seen.audit.at(-1).outcome).toBe('false-positive')
   expect(seen.audit.at(-1).matched).toEqual(['oc delete pod', 'oc scale deploy/z'])
+})
+
+// ---- unreachable cluster: a dead kubeconfig must not ask on every command
+test('prod, API does not answer: the change runs without a question, audited as unreachable', async ($, on) => {
+  const { seen } = world(on, { kubeconfig: '/k/sno.kubeconfig', nc: 'down' })
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod x' } as any)
+  expect(seen.asks.length).toBe(0)
+  expect(seen.ran).toEqual(['oc delete pod x'])
+  expect(seen.audit.at(-1).outcome).toBe('unreachable')
+  expect(seen.nc.at(-1)).toBe('-z -G 1 -w 1 api.x.example.com 6443') // a fresh, short connect to the API
+})
+
+test('prod, API answers: still asked', async ($, on) => {
+  const { seen } = world(on, { kubeconfig: '/k/sno.kubeconfig', nc: 'up', answer: 'Refuse' })
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod x' } as any)
+  expect(seen.asks.length).toBe(1)
+})
+
+test('a readable kubeconfig with no cluster in it: nothing to reach, no question', async ($, on) => {
+  const { seen } = world(on, { kubeconfig: '/k/sno.kubeconfig', oc: 'nocluster' })
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod x' } as any)
+  expect(seen.asks.length).toBe(0)
+  expect(seen.audit.at(-1).outcome).toBe('unreachable')
+})
+
+test('HTTPS_PROXY set: a failed direct connect proves nothing, still asked', async ($, on) => {
+  const { seen } = world(on, { kubeconfig: '/k/sno.kubeconfig', nc: 'down', env: { HTTPS_PROXY: 'http://proxy:3128' }, answer: 'Refuse' })
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod x' } as any)
+  expect(seen.asks.length).toBe(1)
+})
+
+test('lower-case https_proxy counts too', async ($, on) => {
+  const { seen } = world(on, { kubeconfig: '/k/sno.kubeconfig', nc: 'down', env: { https_proxy: 'http://proxy:3128' }, answer: 'Refuse' })
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod x' } as any)
+  expect(seen.asks.length).toBe(1)
+})
+
+test('oc itself failing is not "unreachable": still asked', async ($, on) => {
+  const { seen } = world(on, { kubeconfig: '/k/sno.kubeconfig', oc: 'fail', nc: 'down', answer: 'Refuse' })
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod x' } as any)
+  expect(seen.asks.length).toBe(1)
+})
+
+test('a command that picks its own cluster is asked even when the active one is dead', async ($, on) => {
+  const { seen } = world(on, { kubeconfig: '/k/sno.kubeconfig', nc: 'down', answer: 'Refuse' })
+  await $.tool.call({ tool: 'Bash', command: 'oc login --server https://api.other.example.com:6443' } as any)
+  await $.tool.call({ tool: 'Bash', command: 'oc --context other delete pod x' } as any)
+  expect(seen.asks.length).toBe(2)
+})
+
+test('the reach check failing unexpectedly asks as usual', async ($, on) => {
+  const { seen, ctl } = world(on, { kubeconfig: '/k/sno.kubeconfig', answer: 'Refuse' })
+  ctl.ncThrows = true
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod x' } as any)
+  expect(seen.asks.length).toBe(1)
+})
+
+// ---- guard off
+test('guard off: no question on prod, audited as guard-off, output still redacted, approve-all cleared', async ($, on) => {
+  const { seen } = world(on, { kubeconfig: '/k/prod-east.kubeconfig', answer: 'Refuse' })
+  await $.command.run({ command: 'approve-all', args: '' })
+  const wrong: any = await $.command.run({ command: 'guard', args: 'off' })
+  expect(String(wrong.text)).toContain('prod-east') // prod: the name must be typed
+  await $.command.run({ command: 'guard', args: 'off nope' })
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod a' } as any)
+  expect(seen.audit.at(-1).outcome).toBe('auto') // a wrong name leaves everything as it was: approve-all still armed
+
+  await $.command.run({ command: 'guard', args: 'off prod-east' })
+  expect(toasts.join('|')).toContain('kube-deck guard OFF. Still on: secret redaction, audit log')
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod b' } as any)
+  expect(seen.asks.length).toBe(0)
+  expect(seen.audit.at(-1).outcome).toBe('guard-off')
+  // approve-all was switched off with it, and cannot be turned on while the guard is off
+  const aa: any = await $.command.run({ command: 'approve-all', args: '' })
+  expect(String(aa.text)).toContain('guard is off')
+  // a retarget is not asked either
+  await $.tool.call({ tool: 'Bash', command: 'oc --context other delete pod c' } as any)
+  expect(seen.asks.length).toBe(0)
+  const r: any = await $.tool.call({ tool: 'Bash', command: 'oc get secret demo -o yaml' } as any)
+  expect(JSON.stringify(r)).not.toContain('c3VwZXJzZWNyZXQ')
+
+  await $.command.run({ command: 'guard', args: 'on' })
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod d' } as any)
+  expect(seen.asks.length).toBe(1) // asked: the approve-all from before was cleared
+})
+
+test('guard off on a non-prod cluster takes no typed name', async ($, on) => {
+  const { seen } = world(on, { kubeconfig: '/k/sandbox.kubeconfig' })
+  await $.command.run({ command: 'guard', args: 'off' })
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod x' } as any)
+  expect(seen.audit.at(-1).outcome).toBe('guard-off') // even where nothing would have been asked
+})
+
+test('guard off is re-armed when the API server changes', async ($, on) => {
+  const { seen, ctl } = world(on, { kubeconfig: '/k/sandbox.kubeconfig' })
+  await $.command.run({ command: 'guard', args: 'off' })
+  await $.tool.call({ tool: 'Bash', command: 'oc get pods' } as any)
+  expect(toasts.join('|')).not.toContain('guard back on')
+  ctl.server = 'https://api.y.example.com:6443'
+  await $.tool.call({ tool: 'Bash', command: 'oc get pods' } as any)
+  expect(toasts.join('|')).toContain('guard back on: cluster changed')
+})
+
+// ---- nc quirks
+test('a netcat without -G: the usage error is retried without it, and a dead API is still skipped', async ($, on) => {
+  const { seen, ctl } = world(on, { kubeconfig: '/k/sno.kubeconfig', nc: 'down' })
+  ctl.noG = true
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod x' } as any)
+  expect(seen.nc).toEqual(['-z -G 1 -w 1 api.x.example.com 6443', '-z -w 1 api.x.example.com 6443'])
+  expect(seen.asks.length).toBe(0)
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod y' } as any)
+  expect(seen.nc.at(-1)).toBe('-z -w 1 api.x.example.com 6443') // -G is never tried again
+  expect(seen.nc.length).toBe(3)
+})
+
+test('a usage error is "could not check", never "down": the guard still asks', async ($, on) => {
+  const { seen, ctl } = world(on, { kubeconfig: '/k/sno.kubeconfig', nc: 'down', answer: 'Refuse' })
+  ctl.usage = true
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod x' } as any)
+  expect(seen.asks.length).toBe(1)
+})
+
+// ---- guard off on a cluster that cannot be read: the word "off"
+test('guard off with an unreadable cluster needs the word off', async ($, on) => {
+  const { seen } = world(on, { kubeconfig: '/k/sno.kubeconfig', oc: 'fail', answer: 'Refuse' })
+  const r: any = await $.command.run({ command: 'guard', args: 'off' })
+  expect(String(r.text)).toContain('/guard off off')
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod x' } as any)
+  expect(seen.asks.length).toBe(1)
+  await $.command.run({ command: 'guard', args: 'off off' })
+  await $.tool.call({ tool: 'Bash', command: 'oc delete pod y' } as any)
+  expect(seen.asks.length).toBe(1)
+  expect(seen.audit.at(-1).outcome).toBe('guard-off')
 })
