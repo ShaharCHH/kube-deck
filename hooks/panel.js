@@ -90,6 +90,9 @@ export function registerPanel(on) {
                 columnGap: 1,
                 children: [
                   isPaused ? chip('⏸ paused', THEME.muted) : (right ?? spacer()),
+                  // the prod / non-prod badge comes from the kubeconfig, not the network, so it stays true
+                  // while paused; the AWS badge comes from the check that pause stops, so it would go stale
+                  ...(isPaused && pausable === 'cluster' && right ? [right] : []),
                   ...(pausable && !isPaused ? [Text({ color: THEME.ok, children: ['● live'] })] : []),
                   ...(pauseButton ? [pauseButton] : []),
                 ],
