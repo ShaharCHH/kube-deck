@@ -13,6 +13,12 @@ export let projectRoot = ''
 // so an inline copy and a marketplace copy each get their own list). Empty when there is only one.
 export let otherStores = []
 
+// A $.store key kept per project root, like the todo list: 'prefix:<root>' ('prefix' alone without a root).
+// Reads the root loadTodos last found, so call it after loadTodos.
+export function repoKey(prefix) {
+  return projectRoot ? prefix + ':' + projectRoot : prefix
+}
+
 const STORE_DIR = '.claude/plugins/store'
 
 // ---- todos
@@ -24,7 +30,7 @@ export async function loadTodos($) {
     root = await $.session.root()
   } catch {}
   projectRoot = root
-  todoKey = root ? 'todos:' + root : 'todos'
+  todoKey = repoKey('todos')
   repoName = root.split('/').filter(Boolean).pop() ?? ''
   const stored = await $.store.get(todoKey)
   todos = Array.isArray(stored) ? stored : []

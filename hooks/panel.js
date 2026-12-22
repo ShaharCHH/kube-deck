@@ -4,6 +4,7 @@ import { addSsoProfile, aws, awsProfiles, awsSso, checkAws, setAwsSso, switchAws
 import { addKubeconfig, clearSecrets, cluster, kubeAdd, kubeLogin, kubeconfig, kubeconfigs, setKubeLogin, switchKubeconfig } from './cluster.js'
 import { PANE, PANE_COLUMNS, THEME, newId } from './config.js'
 import { guardOff, lastSkip, offWord, proxySet, setGuardOff } from './guardoff.js'
+import { paused, setPaused } from './pause.js'
 import { apiDown, checkReach, reach } from './reach.js'
 import { apiTarget } from './targets.js'
 import { drafts, secrets, wanted } from './shared.js'
@@ -46,35 +47,59 @@ export function registerPanel(on) {
     // separated by a blank line so the card breathes.
     // The title is a button: press it to fold the card down to its header (kept in `folded`, which a
     // plugin reload resets).
-    const card = (id, title, right, color, groups) =>
-      Box({
+    // `pausable` ('aws' | 'cluster') adds the pause button to the header. A paused card is just that
+    // header on one line: muted, with a "paused" chip and a resume button, no groups.
+    const card = (id, title, right, color, groups, pausable) => {
+      const isPaused = Boolean(pausable && paused[pausable])
+      const shownColor = isPaused ? THEME.muted : color
+      const pauseButton = pausable
+        ? Button({
+            key: 'pause-' + pausable,
+            plain: true,
+            label: isPaused ? '▶' : '⏸',
+            onPress: () => setPaused($, pausable, !paused[pausable]),
+          })
+        : null
+      return Box({
         flexDirection: 'column',
         borderStyle: 'round',
-        borderColor: color ?? THEME.muted,
+        borderColor: shownColor ?? THEME.muted,
         paddingX: 1,
         rowGap: 1,
         children: [
           Box({
             flexDirection: 'row',
             justifyContent: 'space-between',
+            columnGap: 1,
             children: [
-              Button({
-                key: 'fold-' + id,
-                plain: true,
-                onPress: () => {
-                  folded[id] = !folded[id]
-                  $.ui.invalidate('ui.render')
-                },
+              isPaused
+                ? Text({ bold: true, color: THEME.muted, wrap: 'truncate-middle', children: [title] })
+                : Button({
+                    key: 'fold-' + id,
+                    plain: true,
+                    onPress: () => {
+                      folded[id] = !folded[id]
+                      $.ui.invalidate('ui.render')
+                    },
+                    children: [
+                      Text({ bold: true, color: color ?? THEME.text, wrap: 'truncate-middle', children: [(folded[id] ? '▶ ' : '▼ ') + title] }),
+                    ],
+                  }),
+              Box({
+                flexDirection: 'row',
+                columnGap: 1,
                 children: [
-                  Text({ bold: true, color: color ?? THEME.text, wrap: 'truncate-middle', children: [(folded[id] ? '▶ ' : '▼ ') + title] }),
+                  isPaused ? chip('⏸ paused', THEME.muted) : (right ?? spacer()),
+                  ...(pausable && !isPaused ? [Text({ color: THEME.ok, children: ['● live'] })] : []),
+                  ...(pauseButton ? [pauseButton] : []),
                 ],
               }),
-              right ?? spacer(),
             ],
           }),
-          ...(folded[id] ? [] : groups).map((g) => Box({ flexDirection: 'column', rowGap: g.spaced ? 1 : 0, children: g })),
+          ...(isPaused || folded[id] ? [] : groups).map((g) => Box({ flexDirection: 'column', rowGap: g.spaced ? 1 : 0, children: g })),
         ],
       })
+    }
 
     // ---- cluster
     const startKubeLogin = (insecure = false) => {
@@ -94,7 +119,7 @@ export function registerPanel(on) {
           : cluster.level === 'unlisted'
             ? chip('UNLISTED', THEME.warn)
             : chip('non-prod', THEME.ok)
-    const clusterCard = card('cluster', cluster.known ? cluster.name : 'no cluster found', badge, level, [
+    const clusterCard = card('cluster', cluster.known ? cluster.name : paused.cluster ? 'Cluster' : 'no cluster found', badge, level, [
       [
         field('project', cluster.namespace || 'default', THEME.text),
         // only for the cluster on show: a result measured for the previous one is not shown
@@ -267,7 +292,7 @@ export function registerPanel(on) {
             ]),
           ]
         : []),
-    ])
+    ], 'cluster')
 
     // ---- aws: profile, region, signed-in role, and whether the login still works
     const AWS_BADGE = {
@@ -286,7 +311,7 @@ export function registerPanel(on) {
       $.ui.invalidate('ui.render')
     }
     const awsColor = aws.status === 'logging' ? THEME.accent : aws.status === 'ok' ? THEME.ok : aws.status === 'expired' ? THEME.danger : aws.status === 'error' ? THEME.warn : THEME.muted
-    const awsCard = card('aws', 'AWS', AWS_BADGE[aws.status], awsColor, [
+    const awsCard = card('aws', paused.aws && aws.profile ? 'AWS · ' + aws.profile : 'AWS', AWS_BADGE[aws.status], awsColor, [
       [
         field('profile', aws.profile || '(none)', aws.profile ? THEME.text : THEME.muted),
         ...(aws.region ? [field('region', aws.region, THEME.text)] : []),
@@ -391,7 +416,7 @@ export function registerPanel(on) {
             ],
           ]
         : []),
-    ])
+    ], 'aws')
 
     // ---- guard
     // Turning it off: one press, or (prod / unlisted, API not known to be down) the cluster name typed exactly.
