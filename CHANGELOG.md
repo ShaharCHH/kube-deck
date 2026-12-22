@@ -4,8 +4,10 @@ All notable changes to kube-deck. The format follows [Keep a Changelog](https://
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-22
+
 ### Added
-- **Pause the AWS and Cluster cards.** A `⏸` / `▶` button in each card header, or `/deck pause|resume aws|cluster`. A paused card is one muted line with a `⏸ paused` chip; running cards show `● live`. AWS paused: no `aws sts` checks. Cluster paused: no reach polling and no `oc config view` per prompt, except that reach polling continues while the guard is off (it re-arms on unreachable -> reachable). The guard is never affected. Resuming refreshes at once. Saved per project folder.
+- **Pause the AWS and Cluster cards.** A `⏸` / `▶` button in each card header, or `/deck pause|resume aws|cluster`. A paused card is one muted line with a `⏸ paused` chip (the cluster card keeps its prod / non-prod badge, read from the kubeconfig); running cards show `● live`. AWS paused: no `aws sts` checks. Cluster paused: no reach polling and no `oc config view` per prompt, except that reach polling continues while the guard is off (it re-arms on unreachable -> reachable). The guard is never affected. Resuming refreshes at once. Saved per project folder.
 - **The guard no longer asks about a cluster that cannot be reached.** Before asking, it makes a fresh 1.5 s TCP connect to the API (`GUARD_REACH_TIMEOUT_MS`). If nothing answers, or the kubeconfig is readable but has no cluster, the command runs and is logged as `unreachable`; the Guard card shows `last: skipped, <name> unreachable`. Still asked: `oc` missing or failing, `HTTPS_PROXY` / `https_proxy` set, and commands that set their own target.
 - **Guard off, for this session only.** Panel button or `/guard off` / `/guard on`. On prod or an unlisted cluster the cluster name must be typed (`/guard off <cluster name>` or the Guard card). While off nothing is asked, but redaction and the audit log (`guard-off`) still run, and approve-all is switched off. It turns itself back on, with a toast, when the kubeconfig is switched, the cluster name or API address changes, or an unreachable cluster answers again.
 
@@ -62,7 +64,8 @@ First public release.
 - **To-do list** per repo, which Claude can add to on its own through the `mcp__kube-deck__todo` tool.
 - MIT license, a marketplace file for `/plugin install kube-deck --marketplace ShaharCHH/kube-deck`, and tests for the classifier, the redaction and the engine hooks.
 
-[Unreleased]: https://github.com/ShaharCHH/kube-deck/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/ShaharCHH/kube-deck/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/ShaharCHH/kube-deck/compare/v0.2.2...v0.3.0
 [0.2.2]: https://github.com/ShaharCHH/kube-deck/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/ShaharCHH/kube-deck/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/ShaharCHH/kube-deck/compare/v0.1.0...v0.2.0

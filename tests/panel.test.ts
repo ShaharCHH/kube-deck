@@ -1261,6 +1261,8 @@ test('a paused card is one header line with a "paused" chip; a running card says
   expect(await ui.find({ type: 'Text', text: /⏸ paused/ })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /AWS · dev/ })).toBeDefined() // header keeps the profile
   expect(await ui.find({ type: 'Text', text: /sandbox/ })).toBeDefined() // and the cluster name
+  expect(await ui.find({ type: 'Text', text: /^ non-prod $/ })).toBeDefined() // and its prod / non-prod badge
+  expect(await ui.find({ type: 'Text', text: /signed in/ })).toBeUndefined() // but not the stale AWS login state
   expect(await ui.find({ type: 'Text', text: /● live/ })).toBeUndefined()
   // dropdowns, inputs and logins are gone
   for (const key of ['aws-sso-url', 'aws-recheck', 'kube-add', 'kube-login', 'kube-method']) {

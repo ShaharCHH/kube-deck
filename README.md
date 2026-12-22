@@ -132,7 +132,7 @@ Every card's title is a button: press it (`▼` open, `▶` folded) to fold the 
 
 The Cluster and AWS cards each have a `⏸` button in the header (next to a green `● live`). Pressing it, or running `/deck pause aws` / `/deck pause cluster`, pauses that card; `▶` or `/deck resume aws` / `/deck resume cluster` brings it back. Pausing is about the panel's background work, not safety.
 
-- **A paused card** shrinks to one line: muted, its name (the cluster name, or `AWS · <profile>`), a `⏸ paused` chip and the `▶` button. Its dropdowns, logins and inputs are hidden.
+- **A paused card** shrinks to one line: muted, its name (the cluster name, or `AWS · <profile>`), a `⏸ paused` chip and the `▶` button. Its dropdowns, logins and inputs are hidden. The cluster card keeps its prod / non-prod badge (read from the kubeconfig, so still true); the AWS card drops its login badge, which would go stale without the check.
 - **AWS paused:** no `aws sts get-caller-identity` checks (neither the first one at start nor the 30 s timer). `~/.aws/config` is still read (no network), and the profile you picked still reaches Claude's shell.
 - **Cluster paused:** no `api` reach polling, and no `oc config view` on each prompt or when `/deck` opens (it still runs once at session start, so the card knows its name).
 - **Always running:** the guard. A cluster command is still judged on the kubeconfig as it is right then, with a fresh connect to the API, paused or not.
